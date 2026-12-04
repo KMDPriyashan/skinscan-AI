@@ -1,0 +1,51 @@
+{
+  "expo": {
+    "name": "SkinScan LK",
+    "slug": "skinscan-lk",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*",
+      "./assets/models/*.tflite",
+      "./assets/fonts/*.ttf"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "lk.ac.gwu.skinscan",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Allow SkinScan LK to access your camera to capture skin lesion images."
+      }
+    },
+    "android": {
+      "package": "lk.ac.gwu.skinscan",
+      "versionCode": 1,
+      "permissions": [
+        "CAMERA"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-localization",
+      "expo-font",
+      "expo-sqlite",
+      "react-native-fast-tflite",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SkinScan LK to access your camera to capture skin lesion images."
+        }
+      ]
+    ]
+  }
+}
