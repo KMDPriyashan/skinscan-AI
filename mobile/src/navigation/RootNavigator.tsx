@@ -4,6 +4,9 @@ import { AuthChoiceScreen } from "../screens/AuthChoiceScreen";
 import { HomeScreen } from "../screens/HomeScreen";
 import { LoginScreen } from "../screens/LoginScreen";
 import { SignUpScreen } from "../screens/SignUpScreen";
+import { ScreeningCaptureScreen } from "../screens/ScreeningCaptureScreen";
+import { HistoryScreen } from "../screens/HistoryScreen";
+import { FollowUpScreen } from "../screens/FollowUpScreen";
 import { WelcomeScreen } from "../screens/WelcomeScreen";
 
 export type RootStackParamList = {
@@ -11,7 +14,10 @@ export type RootStackParamList = {
   AuthChoice: undefined;
   Login: undefined;
   SignUp: undefined;
-  Home: { guest?: boolean } | undefined;
+  Home: { guest?: boolean; displayName?: string; email?: string } | undefined;
+  ScreeningCapture: undefined;
+  History: undefined;
+  FollowUp: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -32,6 +38,12 @@ export function RootNavigator(): React.JSX.Element {
         <Stack.Screen name="Login" component={LoginScreen} />
         <Stack.Screen name="SignUp" component={SignUpScreen} />
         <Stack.Screen name="Home" component={HomeScreen} />
+        <Stack.Screen
+          name="ScreeningCapture"
+          component={ScreeningCaptureScreen}
+        />
+        <Stack.Screen name="History" component={HistoryScreen} />
+        <Stack.Screen name="FollowUp" component={FollowUpScreen} />
       </Stack.Navigator>
     </NavigationContainer>
   );
