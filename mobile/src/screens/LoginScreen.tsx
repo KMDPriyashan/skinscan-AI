@@ -5,5 +5,13 @@ import { AuthFormScreen } from "./AuthFormScreen";
 type Props = NativeStackScreenProps<RootStackParamList, "Login">;
 
 export function LoginScreen({ navigation }: Props): React.JSX.Element {
-  return <AuthFormScreen mode="login" onBack={() => navigation.goBack()} />;
+  return (
+    <AuthFormScreen
+      mode="login"
+      onBack={() => navigation.goBack()}
+      onContinue={({ email }) =>
+        navigation.replace("Home", { email, guest: false })
+      }
+    />
+  );
 }
