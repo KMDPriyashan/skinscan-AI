@@ -16,6 +16,7 @@ export type AuthMode = "login" | "signUp";
 interface AuthFormScreenProps {
   mode: AuthMode;
   onBack: () => void;
+  onContinue: (details: { displayName?: string; email: string }) => void;
 }
 
 interface FormValues {
@@ -28,6 +29,7 @@ interface FormValues {
 export function AuthFormScreen({
   mode,
   onBack,
+  onContinue,
 }: AuthFormScreenProps): React.JSX.Element {
   const { t } = useTranslation();
   const [values, setValues] = useState<FormValues>({
@@ -92,11 +94,14 @@ export function AuthFormScreen({
     timer.current = setTimeout(() => {
       if (mounted.current) {
         setLoading(false);
-        setError(t("authUnavailable"));
+        onContinue({
+          ...(isSignUp ? { displayName: values.name.trim() } : {}),
+          email,
+        });
       }
       submitting.current = false;
       timer.current = null;
-    }, 650);
+    }, 350);
   };
 
   return (
@@ -197,6 +202,12 @@ export function AuthFormScreen({
         </Pressable>
 
         <Text style={styles.disclaimer}>{t("screeningDisclaimer")}</Text>
+        <Text style={styles.localPreview}>
+          {t("authLocalPreview", {
+            defaultValue:
+              "Local preview only: your credentials are not sent or saved.",
+          })}
+        </Text>
       </ScrollView>
     </SafeAreaView>
   );
@@ -344,6 +355,13 @@ const styles = StyleSheet.create({
   disclaimer: {
     marginTop: 20,
     color: "#647A75",
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: "center",
+  },
+  localPreview: {
+    marginTop: 8,
+    color: "#607772",
     fontSize: 12,
     lineHeight: 18,
     textAlign: "center",
