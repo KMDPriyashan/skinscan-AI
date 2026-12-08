@@ -66,6 +66,7 @@ export function AuthChoiceScreen({ navigation }: Props): React.JSX.Element {
           <Text style={styles.eyebrow}>{t("appTitle")}</Text>
           <Text style={styles.title}>{t("choiceTitle")}</Text>
           <Text style={styles.subtitle}>{t("choiceSubtitle")}</Text>
+          <Text style={styles.subtitle}>{t("ContinueTo")}</Text>
         </View>
 
         <View style={styles.choices}>
