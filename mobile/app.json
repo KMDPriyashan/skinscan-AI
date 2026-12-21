@@ -9,6 +9,7 @@
     "assetBundlePatterns": [
       "**/*",
       "./assets/models/*.tflite",
+      "./assets/models/*.json",
       "./assets/fonts/*.ttf"
     ],
     "ios": {
@@ -21,9 +22,7 @@
     "android": {
       "package": "lk.ac.gwu.skinscan",
       "versionCode": 1,
-      "permissions": [
-        "CAMERA"
-      ],
+      "permissions": ["CAMERA"],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",

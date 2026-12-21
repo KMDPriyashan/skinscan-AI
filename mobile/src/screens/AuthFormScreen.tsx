@@ -10,35 +10,40 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
+import { AuthServiceError } from "../services/auth";
+import type { AuthCredentials } from "../services/auth";
 
 export type AuthMode = "login" | "signUp";
 
 interface AuthFormScreenProps {
   mode: AuthMode;
+  initialFullName?: string;
   onBack: () => void;
-  onContinue: (details: { displayName?: string; email: string }) => void;
+  onSubmit: (
+    credentials: AuthCredentials,
+  ) => Promise<{ fullName?: string } | void>;
+  onSuccess: (fullName: string) => void;
 }
 
 interface FormValues {
-  name: string;
-  email: string;
+  fullName: string;
   password: string;
-  confirmPassword: string;
 }
 
 export function AuthFormScreen({
   mode,
+  initialFullName = "",
   onBack,
-  onContinue,
+  onSubmit,
+  onSuccess,
 }: AuthFormScreenProps): React.JSX.Element {
   const { t } = useTranslation();
   const [values, setValues] = useState<FormValues>({
-    name: "",
-    email: "",
+    fullName: initialFullName,
     password: "",
-    confirmPassword: "",
   });
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
@@ -59,49 +64,88 @@ export function AuthFormScreen({
   const updateValue = (key: keyof FormValues, value: string): void => {
     setValues((current) => ({ ...current, [key]: value }));
     setError(null);
+    setNotice(null);
   };
 
-  const submit = (): void => {
+  const getErrorMessage = (submissionError: unknown): string => {
+    if (submissionError instanceof AuthServiceError) {
+      switch (submissionError.code) {
+        case "ACCOUNT_ALREADY_EXISTS":
+          return t("authDuplicateName");
+        case "INVALID_CREDENTIALS":
+          return t("authLoginFailed");
+        case "INVALID_INPUT":
+          return t("authInputError");
+        case "STORAGE_DATA_INVALID":
+          return t("authStorageFailure");
+      }
+    }
+
+    console.error("Authentication request failed:", submissionError);
+    return t("authStorageFailure");
+  };
+
+  const submit = async (): Promise<void> => {
     if (submitting.current) {
       return;
     }
 
-    const email = values.email.trim();
-    if (
-      !email ||
-      !values.password ||
-      (isSignUp && (!values.name.trim() || !values.confirmPassword))
-    ) {
-      setError(t("errorRequired"));
+    const fullName = values.fullName.trim().replace(/\s+/g, " ");
+    if (!fullName) {
+      setError(t("authFullNameRequired"));
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setError(t("errorEmail"));
+    if (!values.password) {
+      setError(t("authPasswordRequired"));
       return;
     }
     if (values.password.length < 8) {
-      setError(t("errorPassword"));
-      return;
-    }
-    if (isSignUp && values.password !== values.confirmPassword) {
-      setError(t("errorPasswordMatch"));
+      setError(t("authPasswordLength"));
       return;
     }
 
     submitting.current = true;
     setError(null);
+    setNotice(null);
     setLoading(true);
-    timer.current = setTimeout(() => {
+    let redirectScheduled = false;
+
+    try {
+      const result = await onSubmit({
+        fullName,
+        password: values.password,
+      });
+
+      if (!mounted.current) {
+        return;
+      }
+
+      const authenticatedName = result?.fullName ?? fullName;
+      if (isSignUp) {
+        setNotice(t("authSignupSuccess"));
+        redirectScheduled = true;
+        timer.current = setTimeout(() => {
+          timer.current = null;
+          submitting.current = false;
+          if (mounted.current) {
+            onSuccess(authenticatedName);
+          }
+        }, 900);
+      } else {
+        onSuccess(authenticatedName);
+      }
+    } catch (submissionError: unknown) {
+      if (mounted.current) {
+        setError(getErrorMessage(submissionError));
+      }
+    } finally {
       if (mounted.current) {
         setLoading(false);
-        onContinue({
-          ...(isSignUp ? { displayName: values.name.trim() } : {}),
-          email,
-        });
       }
-      submitting.current = false;
-      timer.current = null;
-    }, 350);
+      if (!redirectScheduled) {
+        submitting.current = false;
+      }
+    }
   };
 
   return (
@@ -131,46 +175,19 @@ export function AuthFormScreen({
         </View>
 
         <View style={styles.form}>
-          {isSignUp && (
-            <FormField
-              label={t("name")}
-              value={values.name}
-              onChangeText={(value) => updateValue("name", value)}
-              autoComplete="name"
-              textContentType="name"
-              returnKeyType="next"
-            />
-          )}
           <FormField
-            label={t("email")}
-            value={values.email}
-            onChangeText={(value) => updateValue("email", value)}
-            autoComplete="email"
-            textContentType="emailAddress"
-            keyboardType="email-address"
-            autoCapitalize="none"
-            returnKeyType="next"
+            label={t("name")}
+            value={values.fullName}
+            onChangeText={(value) => updateValue("fullName", value)}
+            password={false}
           />
           <FormField
             label={t("password")}
             value={values.password}
             onChangeText={(value) => updateValue("password", value)}
-            autoComplete={isSignUp ? "new-password" : "current-password"}
-            textContentType={isSignUp ? "newPassword" : "password"}
-            secureTextEntry
-            returnKeyType={isSignUp ? "next" : "done"}
+            password
+            isSignUp={isSignUp}
           />
-          {isSignUp && (
-            <FormField
-              label={t("confirmPassword")}
-              value={values.confirmPassword}
-              onChangeText={(value) => updateValue("confirmPassword", value)}
-              autoComplete="new-password"
-              textContentType="newPassword"
-              secureTextEntry
-              returnKeyType="done"
-            />
-          )}
         </View>
 
         {error && (
@@ -178,11 +195,16 @@ export function AuthFormScreen({
             {error}
           </Text>
         )}
+        {notice && (
+          <Text accessibilityRole="text" style={styles.notice}>
+            {notice}
+          </Text>
+        )}
 
         <Pressable
           accessibilityRole="button"
           disabled={loading}
-          onPress={submit}
+          onPress={() => void submit()}
           style={({ pressed }) => [
             styles.submitButton,
             pressed && !loading && styles.submitPressed,
@@ -201,13 +223,8 @@ export function AuthFormScreen({
           )}
         </Pressable>
 
+        <Text style={styles.prototypeNote}>{t("authPrototypeNotice")}</Text>
         <Text style={styles.disclaimer}>{t("screeningDisclaimer")}</Text>
-        <Text style={styles.localPreview}>
-          {t("authLocalPreview", {
-            defaultValue:
-              "Local preview only: your credentials are not sent or saved.",
-          })}
-        </Text>
       </ScrollView>
     </SafeAreaView>
   );
@@ -217,24 +234,16 @@ interface FormFieldProps {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
-  autoComplete: "name" | "email" | "new-password" | "current-password";
-  textContentType: "name" | "emailAddress" | "newPassword" | "password";
-  keyboardType?: "email-address";
-  autoCapitalize?: "none";
-  secureTextEntry?: boolean;
-  returnKeyType: "next" | "done";
+  password: boolean;
+  isSignUp?: boolean;
 }
 
 function FormField({
   label,
   value,
   onChangeText,
-  autoComplete,
-  textContentType,
-  keyboardType,
-  autoCapitalize,
-  secureTextEntry = false,
-  returnKeyType,
+  password,
+  isSignUp = false,
 }: FormFieldProps): React.JSX.Element {
   return (
     <View style={styles.field}>
@@ -243,13 +252,16 @@ function FormField({
         accessibilityLabel={label}
         value={value}
         onChangeText={onChangeText}
-        autoComplete={autoComplete}
-        textContentType={textContentType}
-        keyboardType={keyboardType}
-        autoCapitalize={autoCapitalize}
-        secureTextEntry={secureTextEntry}
-        returnKeyType={returnKeyType}
-        editable
+        autoComplete={
+          password ? (isSignUp ? "new-password" : "current-password") : "name"
+        }
+        textContentType={
+          password ? (isSignUp ? "newPassword" : "password") : "name"
+        }
+        autoCapitalize={password ? "none" : "words"}
+        autoCorrect={false}
+        secureTextEntry={password}
+        returnKeyType={password ? "done" : "next"}
         style={styles.input}
         placeholderTextColor="#8A9B97"
       />
@@ -328,6 +340,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
+  notice: {
+    marginTop: 14,
+    color: "#147D72",
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: "600",
+  },
   submitButton: {
     minHeight: 52,
     marginTop: 22,
@@ -352,16 +371,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  disclaimer: {
-    marginTop: 20,
-    color: "#647A75",
+  prototypeNote: {
+    marginTop: 18,
+    color: "#607772",
     fontSize: 12,
     lineHeight: 18,
     textAlign: "center",
   },
-  localPreview: {
+  disclaimer: {
     marginTop: 8,
-    color: "#607772",
+    color: "#647A75",
     fontSize: 12,
     lineHeight: 18,
     textAlign: "center",

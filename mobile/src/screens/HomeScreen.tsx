@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import {
+  Alert,
   Animated,
   Pressable,
   ScrollView,
@@ -12,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/RootNavigator";
 import i18n from "../i18n";
+import { authService, PROTOTYPE_MODE } from "../services/auth";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Home">;
 type LanguageCode = "en" | "si" | "ta";
@@ -32,7 +34,9 @@ export function HomeScreen({ navigation, route }: Props): React.JSX.Element {
   const navigationLocked = useRef(false);
   const navigationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const guest = route.params?.guest === true;
-  const displayName = route.params?.displayName?.trim();
+  const authenticated = route.params?.authenticated === true;
+  const fullName =
+    route.params?.fullName?.trim() || route.params?.displayName?.trim();
   const email = route.params?.email?.trim();
   const activeLanguage =
     languages.find((language) => i18n.language.startsWith(language.code))
@@ -74,16 +78,23 @@ export function HomeScreen({ navigation, route }: Props): React.JSX.Element {
     }, 500);
   };
 
-  const signOut = (): void => {
+  const signOut = async (): Promise<void> => {
     if (navigationLocked.current) {
       return;
     }
 
     navigationLocked.current = true;
-    navigation.reset({
-      index: 0,
-      routes: [{ name: "AuthChoice" }],
-    });
+    try {
+      await authService.logout();
+      navigation.reset({
+        index: 0,
+        routes: [{ name: "AuthChoice" }],
+      });
+    } catch (error: unknown) {
+      navigationLocked.current = false;
+      console.error("Unable to clear the local prototype session:", error);
+      Alert.alert(t("homeSignOutFailedTitle"), t("homeSignOutFailedMessage"));
+    }
   };
 
   return (
@@ -120,13 +131,20 @@ export function HomeScreen({ navigation, route }: Props): React.JSX.Element {
                 numberOfLines={1}
                 maxFontSizeMultiplier={1.3}
               >
-                {displayName ||
+                {fullName ||
                   email ||
-                  t("homeDefaultName", { defaultValue: "Welcome back" })}
+                  t("homeDefaultName", { defaultValue: "there" })}
               </Text>
-              {displayName && email && displayName !== email && (
+              {fullName && email && fullName !== email && (
                 <Text style={styles.userEmail} numberOfLines={1}>
                   {email}
+                </Text>
+              )}
+              {authenticated && PROTOTYPE_MODE && (
+                <Text style={styles.prototypeBadge}>
+                  {t("homePrototypeBadge", {
+                    defaultValue: "Prototype Local Auth",
+                  })}
                 </Text>
               )}
             </View>
@@ -262,6 +280,12 @@ export function HomeScreen({ navigation, route }: Props): React.JSX.Element {
           </View>
 
           <View style={styles.footer}>
+            <Text style={styles.prototypeNote}>
+              {t("homePrototypeNote", {
+                defaultValue:
+                  "Local prototype only. This screening support is not a medical diagnosis.",
+              })}
+            </Text>
             <Text style={styles.disclaimer}>
               {t("screeningDisclaimer", {
                 defaultValue:
@@ -270,7 +294,7 @@ export function HomeScreen({ navigation, route }: Props): React.JSX.Element {
             </Text>
             <Pressable
               accessibilityRole="button"
-              onPress={signOut}
+              onPress={() => void signOut()}
               style={({ pressed }) => [
                 styles.accountButton,
                 pressed && styles.accountButtonPressed,
@@ -438,6 +462,19 @@ const styles = StyleSheet.create({
     color: "#607772",
     fontSize: 11,
     lineHeight: 16,
+  },
+  prototypeBadge: {
+    alignSelf: "flex-start",
+    marginTop: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    overflow: "hidden",
+    borderRadius: 12,
+    backgroundColor: "#FFF1D8",
+    color: "#785521",
+    fontSize: 10,
+    lineHeight: 14,
+    fontWeight: "700",
   },
   headerControls: {
     alignItems: "flex-end",
@@ -636,6 +673,13 @@ const styles = StyleSheet.create({
   footer: {
     marginTop: 12,
     alignItems: "center",
+  },
+  prototypeNote: {
+    marginBottom: 8,
+    color: "#607772",
+    fontSize: 11,
+    lineHeight: 16,
+    textAlign: "center",
   },
   disclaimer: {
     color: "#647A75",
