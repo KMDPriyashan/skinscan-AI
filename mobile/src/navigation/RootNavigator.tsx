@@ -12,9 +12,17 @@ import { WelcomeScreen } from "../screens/WelcomeScreen";
 export type RootStackParamList = {
   Welcome: undefined;
   AuthChoice: undefined;
-  Login: undefined;
+  Login: { prefilledFullName?: string } | undefined;
   SignUp: undefined;
-  Home: { guest?: boolean; displayName?: string; email?: string } | undefined;
+  Home:
+    | {
+        guest?: boolean;
+        authenticated?: boolean;
+        fullName?: string;
+        displayName?: string;
+        email?: string;
+      }
+    | undefined;
   ScreeningCapture: undefined;
   History: undefined;
   FollowUp: undefined;
