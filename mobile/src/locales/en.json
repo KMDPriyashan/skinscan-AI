@@ -59,5 +59,11 @@
   "homePrototypeNote": "Local screening-support prototype only. Not a medical diagnosis.",
   "homeSignOutFailedTitle": "Could not sign out",
   "homeSignOutFailedMessage": "The local session could not be cleared. Please try again.",
+  "mlLoadingModels": "Loading screening models…",
+  "mlModelReady": "Model ready (offline)",
+  "mlModelFailed": "Model failed to load",
+  "mlCaptureInstruction": "Capture lesion with reference object",
+  "mlAnalyzing": "Analyzing on device…",
+  "mlDisclaimer": "Screening support only — not a medical diagnosis",
   "accessibilityLanguage": "Select {{language}}"
 }

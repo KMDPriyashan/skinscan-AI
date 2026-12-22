@@ -59,5 +59,11 @@
   "homePrototypeNote": "දේශීය සම පරීක්ෂණ සහාය මූලාකෘතියක් පමණි. වෛද්‍ය රෝග විනිශ්චයක් නොවේ.",
   "homeSignOutFailedTitle": "ඉවත් විය නොහැක",
   "homeSignOutFailedMessage": "දේශීය සැසිය ඉවත් කළ නොහැකි විය. නැවත උත්සාහ කරන්න.",
+  "mlLoadingModels": "පරීක්ෂණ ආකෘති පූරණය වෙමින්…",
+  "mlModelReady": "ආකෘතිය සූදානම් (අන්තර්ජාලය නොමැතිව)",
+  "mlModelFailed": "ආකෘතිය පූරණය කිරීමට නොහැකි විය",
+  "mlCaptureInstruction": "යොමු වස්තුවක් සමඟ සමේ ලපය ඡායාරූපගත කරන්න",
+  "mlAnalyzing": "උපාංගය තුළ විශ්ලේෂණය කරමින්…",
+  "mlDisclaimer": "පරීක්ෂණ සහාය පමණි — වෛද්‍ය රෝග විනිශ්චයක් නොවේ",
   "accessibilityLanguage": "{{language}} තෝරන්න"
 }
