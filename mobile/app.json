@@ -38,6 +38,7 @@
       "expo-localization",
       "expo-font",
       "expo-sqlite",
+      "expo-notifications",
       "react-native-fast-tflite",
       [
         "expo-camera",
