@@ -1,11 +1,4 @@
-export interface ScreeningCapturePayload {
-  imageUri: string;
-  originalWidth: number;
-  originalHeight: number;
-  referencePixelDiameterOriginal: number;
-  referenceDiameterMM: number;
-  referenceObjectLabel: string;
-}
+export type { ScreeningCapturePayload } from "./inferencePipeline";
 
 /**
  * Converts a circle measured in preview layout units to source-image pixels.
