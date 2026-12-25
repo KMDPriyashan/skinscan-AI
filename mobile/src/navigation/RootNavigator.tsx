@@ -9,7 +9,8 @@ import { HistoryScreen } from "../screens/HistoryScreen";
 import { FollowUpScreen } from "../screens/FollowUpScreen";
 import { WelcomeScreen } from "../screens/WelcomeScreen";
 import { ResultsScreen } from "../screens/ResultsScreen";
-import type { ScreeningCapturePayload } from "../ml/captureMath";
+import HistoryDetailScreen from "../screens/HistoryDetailScreen";
+import type { ScreeningCapturePayload } from "../ml/inferencePipeline";
 
 export type RootStackParamList = {
   Welcome: undefined;
@@ -28,6 +29,7 @@ export type RootStackParamList = {
   ScreeningCapture: { returnTo?: "Home" } | undefined;
   Results: { payload: ScreeningCapturePayload };
   History: undefined;
+  HistoryDetail: { screeningId: string };
   FollowUp: undefined;
 };
 
@@ -55,6 +57,7 @@ export function RootNavigator(): React.JSX.Element {
         />
         <Stack.Screen name="Results" component={ResultsScreen} />
         <Stack.Screen name="History" component={HistoryScreen} />
+        <Stack.Screen name="HistoryDetail" component={HistoryDetailScreen} />
         <Stack.Screen name="FollowUp" component={FollowUpScreen} />
       </Stack.Navigator>
     </NavigationContainer>
