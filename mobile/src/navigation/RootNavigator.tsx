@@ -9,7 +9,7 @@ import { HistoryScreen } from "../screens/HistoryScreen";
 import { FollowUpScreen } from "../screens/FollowUpScreen";
 import { WelcomeScreen } from "../screens/WelcomeScreen";
 import { ResultsScreen } from "../screens/ResultsScreen";
-import type { ScreeningCapturePayload } from "../ml/captureMath";
+import type { ScreeningCapturePayload } from "../ml/inferencePipeline";
 
 export type RootStackParamList = {
   Welcome: undefined;
