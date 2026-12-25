@@ -2,7 +2,6 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   Image,
   Pressable,
@@ -14,11 +13,14 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { LesionMaskOverlay } from "../components/LesionMaskOverlay";
+import { FollowUpIntervalModal } from "../components/FollowUpIntervalModal";
 import i18n from "../i18n";
 import { getClassLabel } from "../ml/modelRegistry";
 import type { PipelineErrorCode } from "../ml/inferencePipeline";
 import type { RootStackParamList } from "../navigation/RootNavigator";
 import { useScreeningPipeline } from "../hooks/useScreeningPipeline";
+import { saveScreeningRecord } from "../storage/screeningDatabase";
+import { scheduleFollowUpReminder } from "../storage/followUpService";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Results">;
 type LanguageCode = "en" | "si" | "ta";
@@ -102,11 +104,20 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
   const { status, progressLabel, result, error, runPipeline, resetPipeline } =
     useScreeningPipeline();
   const [showMask, setShowMask] = useState(false);
-  const [actionsDisabled, setActionsDisabled] = useState(false);
+  const [savedRecordId, setSavedRecordId] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [reminderModalVisible, setReminderModalVisible] = useState(false);
+  const [reminderBusy, setReminderBusy] = useState(false);
+  const [actionFeedback, setActionFeedback] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
   const navigationLocked = useRef(false);
   const actionLock = useRef(false);
-  const actionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navigationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const entranceOpacity = useRef(new Animated.Value(0)).current;
   const entranceOffset = useRef(new Animated.Value(10)).current;
   const pulse = useRef(new Animated.Value(0.7)).current;
@@ -150,6 +161,7 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
   }, [route.params.payload, runPipeline]);
 
   useEffect(() => {
+    mountedRef.current = true;
     entranceAnimation.current = Animated.parallel([
       Animated.timing(entranceOpacity, {
         toValue: 1,
@@ -167,9 +179,7 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
     return () => {
       entranceAnimation.current?.stop();
       pulseAnimation.current?.stop();
-      if (actionTimer.current) {
-        clearTimeout(actionTimer.current);
-      }
+      mountedRef.current = false;
       if (navigationTimer.current) {
         clearTimeout(navigationTimer.current);
       }
@@ -244,21 +254,107 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
     void runPipeline(route.params.payload);
   };
 
-  const showActionPlaceholder = (title: string, message: string): void => {
-    if (actionLock.current || status !== "done") {
+  const capture = route.params.payload;
+  const ensureSavedRecord = async (): Promise<string> => {
+    if (savedRecordId) {
+      return savedRecordId;
+    }
+    if (!result) {
+      throw new Error("The screening result is not ready to save.");
+    }
+
+    const id = await saveScreeningRecord({
+      imageUri: capture.imageUri,
+      classIndex: result.classification.classIndex,
+      className: result.classification.className,
+      rawConfidence: result.classification.rawConfidence,
+      calibratedConfidence: result.classification.calibratedConfidence,
+      lengthMM: result.measurement.lengthMM,
+      areaMM2: result.measurement.areaMM2,
+      referenceObjectLabel: capture.referenceObjectLabel,
+      referenceDiameterMM: capture.referenceDiameterMM,
+      languageCode: activeLanguage,
+      notes: null,
+    });
+    if (mountedRef.current) {
+      setSavedRecordId(id);
+      setSaveState("saved");
+    }
+    return id;
+  };
+
+  const saveResult = async (): Promise<void> => {
+    if (actionLock.current || status !== "done" || !result || savedRecordId) {
       return;
     }
     actionLock.current = true;
-    setActionsDisabled(true);
-    Alert.alert(title, message);
-    actionTimer.current = setTimeout(() => {
+    setSaveState("saving");
+    setActionFeedback(null);
+    try {
+      await ensureSavedRecord();
+      if (mountedRef.current) {
+        setActionFeedback({
+          kind: "success",
+          message: t("resultsSaveSuccess", {
+            defaultValue: "This screening was saved on this device.",
+          }),
+        });
+      }
+    } catch (cause: unknown) {
+      console.error("Could not save this screening locally:", cause);
+      if (mountedRef.current) {
+        setSaveState("error");
+        setActionFeedback({
+          kind: "error",
+          message: t("resultsSaveError", {
+            defaultValue:
+              "This screening could not be saved. Check available device storage and try again.",
+          }),
+        });
+      }
+    } finally {
       actionLock.current = false;
-      actionTimer.current = null;
-      setActionsDisabled(false);
-    }, 700);
+    }
   };
 
-  const capture = route.params.payload;
+  const setReminder = async (days: number): Promise<void> => {
+    if (actionLock.current || status !== "done" || !result) {
+      return;
+    }
+    actionLock.current = true;
+    setReminderBusy(true);
+    setActionFeedback(null);
+    try {
+      const screeningId = await ensureSavedRecord();
+      const reminder = await scheduleFollowUpReminder(
+        screeningId,
+        days,
+        classLabel,
+      );
+      if (mountedRef.current) {
+        setActionFeedback({
+          kind: "success",
+          message: reminder.message,
+        });
+        setReminderModalVisible(false);
+      }
+    } catch (cause: unknown) {
+      console.error("Could not set a local follow-up reminder:", cause);
+      if (mountedRef.current) {
+        setActionFeedback({
+          kind: "error",
+          message: t("followUpUpdateError", {
+            defaultValue: "This reminder could not be set. Please try again.",
+          }),
+        });
+      }
+    } finally {
+      actionLock.current = false;
+      if (mountedRef.current) {
+        setReminderBusy(false);
+      }
+    }
+  };
 
   return (
     <View
@@ -695,6 +791,25 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
         </Animated.View>
       </ScrollView>
 
+      {actionFeedback ? (
+        <View
+          accessibilityRole="alert"
+          style={[
+            styles.actionFeedback,
+            actionFeedback.kind === "error" && styles.actionFeedbackError,
+          ]}
+        >
+          <Text
+            style={[
+              styles.actionFeedbackText,
+              actionFeedback.kind === "error" && styles.actionFeedbackTextError,
+            ]}
+          >
+            {actionFeedback.message}
+          </Text>
+        </View>
+      ) : null}
+
       <View
         style={[
           styles.actionBar,
@@ -706,21 +821,21 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
         <View style={styles.actionButtonsRow}>
           <View style={styles.actionHalf}>
             <ResultButton
-              label={t("resultsSaveHistory", {
-                defaultValue: "Save to History",
-              })}
-              onPress={() =>
-                showActionPlaceholder(
-                  t("resultsSavePlaceholderTitle", {
-                    defaultValue: "History storage is coming soon",
-                  }),
-                  t("resultsSavePlaceholderMessage", {
-                    defaultValue:
-                      "This result has not been saved. Local history will be connected in a future update.",
-                  }),
-                )
+              label={
+                saveState === "saving"
+                  ? t("resultsSaving", { defaultValue: "Saving…" })
+                  : savedRecordId
+                    ? t("resultsSaved", { defaultValue: "Saved to History" })
+                    : t("resultsSaveHistory", {
+                        defaultValue: "Save to History",
+                      })
               }
-              disabled={status !== "done" || actionsDisabled}
+              onPress={() => void saveResult()}
+              disabled={
+                status !== "done" ||
+                saveState === "saving" ||
+                savedRecordId !== null
+              }
               small
             />
           </View>
@@ -729,18 +844,8 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
               label={t("resultsSetReminder", {
                 defaultValue: "Set Follow-Up",
               })}
-              onPress={() =>
-                showActionPlaceholder(
-                  t("resultsReminderPlaceholderTitle", {
-                    defaultValue: "Follow-up reminders are coming soon",
-                  }),
-                  t("resultsReminderPlaceholderMessage", {
-                    defaultValue:
-                      "No reminder has been set. Reminder scheduling will be connected in a future update.",
-                  }),
-                )
-              }
-              disabled={status !== "done" || actionsDisabled}
+              onPress={() => setReminderModalVisible(true)}
+              disabled={status !== "done" || reminderBusy}
               secondary
               small
             />
@@ -761,6 +866,17 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
           </Text>
         </Pressable>
       </View>
+
+      <FollowUpIntervalModal
+        visible={reminderModalVisible}
+        busy={reminderBusy}
+        onClose={() => {
+          if (!reminderBusy) {
+            setReminderModalVisible(false);
+          }
+        }}
+        onSelect={(days) => void setReminder(days)}
+      />
     </View>
   );
 }
@@ -1432,6 +1548,24 @@ const styles = StyleSheet.create({
   },
   buttonTextDisabled: {
     color: "#748681",
+  },
+  actionFeedback: {
+    marginHorizontal: 16,
+    marginBottom: 6,
+    padding: 11,
+    borderRadius: 13,
+    backgroundColor: "#EAF3F0",
+  },
+  actionFeedbackError: {
+    backgroundColor: "#FFF0EB",
+  },
+  actionFeedbackText: {
+    color: "#147D72",
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  actionFeedbackTextError: {
+    color: "#93432F",
   },
   actionBar: {
     paddingTop: 9,
