@@ -1,7 +1,8 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Image,
   Pressable,
@@ -12,102 +13,168 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
+import { LesionMaskOverlay } from "../components/LesionMaskOverlay";
 import i18n from "../i18n";
 import { getClassLabel } from "../ml/modelRegistry";
 import type { PipelineErrorCode } from "../ml/inferencePipeline";
-import type { ScreeningPipelineStatus } from "../hooks/useScreeningPipeline";
 import type { RootStackParamList } from "../navigation/RootNavigator";
 import { useScreeningPipeline } from "../hooks/useScreeningPipeline";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Results">;
 type LanguageCode = "en" | "si" | "ta";
+type ConfidenceTone = "good" | "caution" | "low";
+
+const languages: { code: LanguageCode; label: string; name: string }[] = [
+  { code: "en", label: "EN", name: "English" },
+  { code: "si", label: "SI", name: "සිංහල" },
+  { code: "ta", label: "TA", name: "தமிழ்" },
+];
 
 const errorTranslations: Record<
   PipelineErrorCode,
   { key: string; fallback: string }
 > = {
   MODEL_LOAD_FAILED: {
-    key: "pipelineErrorModelLoad",
+    key: "resultsErrorModelLoad",
     fallback:
-      "Screening models could not start. Check the app installation and try again.",
+      "On-device screening could not start. Please try again or update the app.",
   },
   PREPROCESS_FAILED: {
-    key: "pipelineErrorPreprocess",
+    key: "resultsErrorPreprocess",
     fallback:
       "This photo could not be prepared. Retake it in clear, even light.",
   },
   CLASSIFY_FAILED: {
-    key: "pipelineErrorClassify",
+    key: "resultsErrorClassify",
     fallback:
       "The image could not be reviewed. Retake the photo and try again.",
   },
   SEGMENT_FAILED: {
-    key: "pipelineErrorSegment",
+    key: "resultsErrorSegment",
     fallback:
-      "The visible area could not be located. Try a clearer, closer photo.",
+      "The visible area could not be outlined. Try a clearer, closer photo.",
   },
   MEASUREMENT_FAILED: {
-    key: "pipelineErrorMeasurement",
+    key: "resultsErrorMeasurement",
     fallback:
-      "The size could not be calculated. Check that the reference object is visible.",
+      "The size could not be estimated. Check that the reference object is visible.",
   },
   INVALID_REFERENCE: {
-    key: "pipelineErrorReference",
+    key: "resultsErrorReference",
     fallback:
       "The reference object or its size is missing. Retake with the reference fully in frame.",
   },
   PIPELINE_BUSY: {
-    key: "pipelineErrorBusy",
+    key: "resultsErrorBusy",
     fallback: "Another analysis is running. Please wait a moment and retry.",
   },
 };
 
 const warningTranslations: Record<string, { key: string; fallback: string }> = {
   LOW_CLASSIFICATION_CONFIDENCE: {
-    key: "pipelineWarningConfidence",
+    key: "resultsWarningConfidence",
     fallback:
       "The image pattern was not clear. Treat this screening support cautiously.",
   },
   SMALL_SEGMENTED_AREA: {
-    key: "pipelineWarningSmallArea",
+    key: "resultsWarningSmallArea",
     fallback:
-      "The measured area is very small; the boundary may be less precise.",
+      "The outlined area is very small, so its boundary may be less precise.",
   },
   NO_LESION_PIXELS: {
-    key: "pipelineWarningNoArea",
+    key: "resultsWarningNoArea",
     fallback:
-      "No clear area was outlined. Consider retaking with the spot in focus.",
+      "No distinct area was outlined. Consider retaking with the spot in focus.",
   },
 };
 
-const stageOrder: ScreeningPipelineStatus[] = [
+const stageOrder = [
   "loading_models",
   "preprocess",
   "classifying",
   "segmenting",
   "measuring",
-  "done",
-];
+] as const;
 
 export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const { status, progressLabel, result, error, runPipeline, resetPipeline } =
     useScreeningPipeline();
+  const [showMask, setShowMask] = useState(false);
+  const [actionsDisabled, setActionsDisabled] = useState(false);
   const navigationLocked = useRef(false);
+  const actionLock = useRef(false);
+  const actionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navigationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const entranceOpacity = useRef(new Animated.Value(0)).current;
+  const entranceOffset = useRef(new Animated.Value(10)).current;
   const pulse = useRef(new Animated.Value(0.7)).current;
+  const entranceAnimation = useRef<Animated.CompositeAnimation | null>(null);
   const pulseAnimation = useRef<Animated.CompositeAnimation | null>(null);
   const activeLanguage =
-    (["en", "si", "ta"] as const).find((code) =>
-      i18n.language.startsWith(code),
-    ) ?? "en";
+    languages.find((language) => i18n.language.startsWith(language.code))
+      ?.code ?? "en";
   const busy = status !== "idle" && status !== "done" && status !== "error";
   const errorTranslation = error ? errorTranslations[error.code] : null;
+  const confidence = result?.classification.calibratedConfidence ?? 0;
+  const confidencePercent = Math.round(confidence * 100);
+  const confidenceTone: ConfidenceTone =
+    confidence >= 0.8 ? "good" : confidence >= 0.6 ? "caution" : "low";
+  const className = result?.classification.className ?? "";
+  const classLabel = result
+    ? getClassLabel(className, activeLanguage) === className
+      ? t("resultsUnknownClass", {
+          defaultValue: "Unclassified screening pattern",
+        })
+      : getClassLabel(className, activeLanguage)
+    : "";
+  const higherRiskPattern =
+    className === "mel" || className === "bcc" || className === "akiec";
+  const hasMeasuredArea =
+    result !== null &&
+    result.measurement.lesionPixelCount > 0 &&
+    result.measurement.lengthMM > 0;
+  const completedStageIndex =
+    status === "done"
+      ? stageOrder.length
+      : stageOrder.findIndex((stage) => stage === status);
+  const referenceLabel =
+    route.params.payload.referenceObjectLabel.trim().toLowerCase() ===
+    "lkr 5 coin"
+      ? t("resultsLkr5Coin", { defaultValue: "LKR 5 coin" })
+      : route.params.payload.referenceObjectLabel;
 
   useEffect(() => {
     void runPipeline(route.params.payload);
   }, [route.params.payload, runPipeline]);
+
+  useEffect(() => {
+    entranceAnimation.current = Animated.parallel([
+      Animated.timing(entranceOpacity, {
+        toValue: 1,
+        duration: 380,
+        useNativeDriver: true,
+      }),
+      Animated.timing(entranceOffset, {
+        toValue: 0,
+        duration: 380,
+        useNativeDriver: true,
+      }),
+    ]);
+    entranceAnimation.current.start();
+
+    return () => {
+      entranceAnimation.current?.stop();
+      pulseAnimation.current?.stop();
+      if (actionTimer.current) {
+        clearTimeout(actionTimer.current);
+      }
+      if (navigationTimer.current) {
+        clearTimeout(navigationTimer.current);
+      }
+    };
+  }, [entranceOpacity, entranceOffset]);
 
   useEffect(() => {
     if (busy) {
@@ -136,16 +203,11 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
     };
   }, [busy, pulse]);
 
-  useEffect(
-    () => () => {
-      if (navigationTimer.current) {
-        clearTimeout(navigationTimer.current);
-      }
-    },
-    [],
-  );
+  const selectLanguage = (language: LanguageCode): void => {
+    void i18n.changeLanguage(language);
+  };
 
-  const goBackToCapture = (): void => {
+  const goBack = (): void => {
     if (navigationLocked.current) {
       return;
     }
@@ -161,6 +223,19 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
     }, 600);
   };
 
+  const startNewScreening = (): void => {
+    if (navigationLocked.current) {
+      return;
+    }
+    navigationLocked.current = true;
+    navigation.popToTop();
+    navigation.navigate("ScreeningCapture");
+    navigationTimer.current = setTimeout(() => {
+      navigationLocked.current = false;
+      navigationTimer.current = null;
+    }, 700);
+  };
+
   const retryPipeline = (): void => {
     if (busy) {
       return;
@@ -169,11 +244,21 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
     void runPipeline(route.params.payload);
   };
 
-  const classLabel = result
-    ? getClassLabel(result.classification.className, activeLanguage)
-    : "";
-  const completedStageIndex =
-    status === "error" || status === "idle" ? -1 : stageOrder.indexOf(status);
+  const showActionPlaceholder = (title: string, message: string): void => {
+    if (actionLock.current || status !== "done") {
+      return;
+    }
+    actionLock.current = true;
+    setActionsDisabled(true);
+    Alert.alert(title, message);
+    actionTimer.current = setTimeout(() => {
+      actionLock.current = false;
+      actionTimer.current = null;
+      setActionsDisabled(false);
+    }, 700);
+  };
+
+  const capture = route.params.payload;
 
   return (
     <View
@@ -181,309 +266,606 @@ export function ResultsScreen({ navigation, route }: Props): React.JSX.Element {
         styles.safeArea,
         {
           paddingTop: insets.top + 6,
-          paddingBottom: insets.bottom + 8,
         },
       ]}
     >
       <ScrollView
+        style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("captureRetake", {
-            defaultValue: "Back / Retake",
-          })}
-          onPress={goBackToCapture}
-          style={({ pressed }) => [
-            styles.backButton,
-            pressed && styles.pressed,
+        <Animated.View
+          style={[
+            styles.content,
+            {
+              opacity: entranceOpacity,
+              transform: [{ translateY: entranceOffset }],
+            },
           ]}
         >
-          <Text style={styles.backText}>
-            ‹ {t("captureRetake", { defaultValue: "Back / Retake" })}
-          </Text>
-        </Pressable>
-
-        <Text style={styles.eyebrow}>
-          {t("appTitle", { defaultValue: "SkinScan LK" })}
-        </Text>
-        <Text style={styles.title} maxFontSizeMultiplier={1.3}>
-          {t(
-            status === "done"
-              ? "pipelineResultTitle"
-              : "resultsPlaceholderTitle",
-            {
-              defaultValue:
-                status === "done"
-                  ? "Screening support summary"
-                  : "On-device screening",
-            },
-          )}
-        </Text>
-
-        <View style={styles.imageCard}>
-          <Image
-            source={{ uri: route.params.payload.imageUri }}
-            style={styles.image}
-            resizeMode="contain"
-            accessibilityLabel={t("capturePhotoPreview", {
-              defaultValue: "Captured skin screening photo",
-            })}
-          />
-          {busy && (
-            <View style={styles.imageOverlay}>
-              <Animated.View
-                style={[styles.pulseRing, { transform: [{ scale: pulse }] }]}
-              />
-              <ActivityIndicator size="large" color="#FFFFFF" />
-            </View>
-          )}
-        </View>
-
-        {busy && (
-          <View
-            style={styles.progressCard}
-            accessibilityLiveRegion="polite"
-            accessibilityLabel={progressLabel}
-          >
-            <View style={styles.progressHeading}>
-              <View style={styles.progressIcon}>
-                <ActivityIndicator color="#147D72" />
-              </View>
-              <View style={styles.progressCopy}>
-                <Text style={styles.progressTitle}>
-                  {t("pipelineRunningTitle", {
-                    defaultValue: "Analyzing on this device",
-                  })}
-                </Text>
-                <Text style={styles.progressDescription}>{progressLabel}</Text>
-              </View>
-            </View>
-            <View style={styles.stageList}>
-              {stageOrder.slice(0, -1).map((stage, index) => {
-                const active = status === stage;
-                const complete = completedStageIndex > index;
-                const label = t(`pipelineStage_${stage}`, {
-                  defaultValue: stageLabelFallback(stage),
-                });
-                return (
-                  <View key={stage} style={styles.stageRow}>
-                    <View
+          <View style={styles.headerTop}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("back", { defaultValue: "Back" })}
+              onPress={goBack}
+              style={({ pressed }) => [
+                styles.backButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.backText}>
+                ‹ {t("back", { defaultValue: "Back" })}
+              </Text>
+            </Pressable>
+            <View style={styles.headerControls}>
+              <View
+                style={styles.languagePill}
+                accessibilityLabel={t("languageLabel", {
+                  defaultValue: "Language",
+                })}
+              >
+                {languages.map((language) => {
+                  const selected = activeLanguage === language.code;
+                  return (
+                    <Pressable
+                      key={language.code}
+                      accessibilityRole="button"
+                      accessibilityLabel={t("accessibilityLanguage", {
+                        language: language.name,
+                        defaultValue: `Select ${language.name}`,
+                      })}
+                      accessibilityState={{ selected }}
+                      onPress={() => selectLanguage(language.code)}
                       style={[
-                        styles.stageMarker,
-                        complete && styles.stageMarkerComplete,
-                        active && styles.stageMarkerActive,
+                        styles.languageOption,
+                        selected && styles.languageOptionActive,
                       ]}
                     >
                       <Text
                         style={[
-                          styles.stageMarkerText,
-                          (complete || active) && styles.stageMarkerTextActive,
+                          styles.languageText,
+                          selected && styles.languageTextActive,
                         ]}
                       >
-                        {complete ? "✓" : String(index + 1)}
+                        {language.label}
                       </Text>
-                    </View>
-                    <Text
-                      style={[
-                        styles.stageLabel,
-                        active && styles.stageLabelActive,
-                        complete && styles.stageLabelComplete,
-                      ]}
-                    >
-                      {label}
-                    </Text>
-                    {active && (
-                      <ActivityIndicator size="small" color="#147D72" />
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-          </View>
-        )}
-
-        {status === "error" && error && errorTranslation && (
-          <View style={styles.errorCard}>
-            <View style={styles.errorIcon}>
-              <Text style={styles.errorIconText}>!</Text>
-            </View>
-            <Text style={styles.errorTitle}>
-              {t("pipelineErrorTitle", {
-                defaultValue: "Screening could not be completed",
-              })}
-            </Text>
-            <Text style={styles.errorDescription}>
-              {t(errorTranslation.key, {
-                defaultValue: errorTranslation.fallback,
-              })}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={retryPipeline}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={styles.primaryButtonText}>
-                {t("pipelineRetry", { defaultValue: "Try Again" })}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={goBackToCapture}
-              style={({ pressed }) => [
-                styles.secondaryButton,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={styles.secondaryButtonText}>
-                {t("captureRetake", { defaultValue: "Retake" })}
-              </Text>
-            </Pressable>
-          </View>
-        )}
-
-        {status === "done" && result && (
-          <>
-            <View style={styles.successCard}>
-              <View style={styles.successHeading}>
-                <View style={styles.successDot} />
-                <Text style={styles.successLabel}>
-                  {t("pipelineOfflineComplete", {
-                    defaultValue: "Completed offline",
-                  })}
-                </Text>
-              </View>
-              <Text style={styles.classLabel}>{classLabel}</Text>
-              <Text style={styles.confidenceText}>
-                {t("pipelineConfidence", {
-                  percent: Math.round(
-                    result.classification.calibratedConfidence * 100,
-                  ),
-                  defaultValue: `${Math.round(result.classification.calibratedConfidence * 100)}% calibrated confidence`,
-                })}
-              </Text>
-              <Text style={styles.medicalDisclaimer}>
-                {t("pipelineMedicalCaution", {
-                  defaultValue:
-                    "This model output is screening support only, not a diagnosis. Please consult a qualified health professional for concerns.",
-                })}
-              </Text>
-            </View>
-
-            <View style={styles.measurementCard}>
-              <Text style={styles.measurementTitle}>
-                {t("pipelineMeasurementTitle", {
-                  defaultValue: "Estimated size",
-                })}
-              </Text>
-              <View style={styles.measurementValues}>
-                <MeasurementValue
-                  label={t("pipelineLength", {
-                    defaultValue: "Longest length",
-                  })}
-                  value={`${result.measurement.lengthMM.toFixed(1)} mm`}
-                />
-                <View style={styles.valueDivider} />
-                <MeasurementValue
-                  label={t("pipelineArea", { defaultValue: "Area" })}
-                  value={`${result.measurement.areaMM2.toFixed(1)} mm²`}
-                />
-              </View>
-              <Text style={styles.pixelCount}>
-                {t("pipelinePixels", {
-                  count: result.measurement.lesionPixelCount,
-                  defaultValue: `${result.measurement.lesionPixelCount} segmented pixels`,
-                })}
-              </Text>
-            </View>
-
-            {result.warnings.length > 0 && (
-              <View style={styles.warningCard}>
-                <Text style={styles.warningTitle}>
-                  {t("pipelineWarningsTitle", {
-                    defaultValue: "Please note",
-                  })}
-                </Text>
-                {result.warnings.map((warning) => {
-                  const warningTranslation = warningTranslations[warning];
-                  if (!warningTranslation) {
-                    return null;
-                  }
-                  return (
-                    <Text key={warning} style={styles.warningText}>
-                      {t(warningTranslation.key, {
-                        defaultValue: warningTranslation.fallback,
-                      })}
-                    </Text>
+                    </Pressable>
                   );
                 })}
               </View>
-            )}
+            </View>
+          </View>
 
-            <View style={styles.timingCard}>
-              <Text style={styles.timingTitle}>
-                {t("pipelineTimingTitle", { defaultValue: "Analysis timing" })}
+          <View style={styles.titleRow}>
+            <View style={styles.titleCopy}>
+              <Text style={styles.eyebrow}>
+                {t("appTitle", { defaultValue: "SkinScan LK" })}
               </Text>
-              <Text style={styles.timingText}>
-                {t("pipelineTiming", {
-                  total: Math.round(result.timing.totalMs),
-                  preprocess: Math.round(result.timing.preprocessMs),
-                  classify: Math.round(result.timing.classifyMs),
-                  segment: Math.round(result.timing.segmentMs),
-                  measure: Math.round(result.timing.measureMs),
-                  defaultValue: `${Math.round(result.timing.totalMs)} ms total · prepare ${Math.round(result.timing.preprocessMs)} · classify ${Math.round(result.timing.classifyMs)} · segment ${Math.round(result.timing.segmentMs)} · measure ${Math.round(result.timing.measureMs)}`,
-                })}
+              <Text style={styles.title} maxFontSizeMultiplier={1.3}>
+                {t("resultsTitle", { defaultValue: "Screening Result" })}
               </Text>
             </View>
-          </>
-        )}
+            <View style={styles.offlinePill}>
+              <View style={styles.offlineDot} />
+              <Text style={styles.offlineText}>
+                {t("resultsOffline", { defaultValue: "On-device · Offline" })}
+              </Text>
+            </View>
+          </View>
 
-        <Text style={styles.disclaimer}>
-          {t("screeningDisclaimer", {
-            defaultValue:
-              "Research screening support only — not a medical diagnosis",
-          })}
-        </Text>
+          {status === "done" && result ? (
+            <LesionMaskOverlay
+              imageUri={capture.imageUri}
+              imageWidth={capture.originalWidth}
+              imageHeight={capture.originalHeight}
+              mask={result.segmentation.mask}
+              maskSize={result.segmentation.maskSize}
+              showMask={showMask}
+              onShowMaskChange={setShowMask}
+              originalLabel={t("resultsOriginal", {
+                defaultValue: "Original",
+              })}
+              maskLabel={t("resultsMaskOverlay", {
+                defaultValue: "Mask Overlay",
+              })}
+              unavailableLabel={t("resultsMaskUnavailable", {
+                defaultValue: "Mask overlay is unavailable for this image.",
+              })}
+              imageAccessibilityLabel={t("capturePhotoPreview", {
+                defaultValue: "Captured skin screening photo",
+              })}
+            />
+          ) : (
+            <View style={styles.imageCard}>
+              <Image
+                source={{ uri: capture.imageUri }}
+                style={styles.image}
+                resizeMode="contain"
+                accessibilityLabel={t("capturePhotoPreview", {
+                  defaultValue: "Captured skin screening photo",
+                })}
+              />
+              {busy && (
+                <View style={styles.imageOverlay}>
+                  <Animated.View
+                    style={[
+                      styles.pulseRing,
+                      { transform: [{ scale: pulse }] },
+                    ]}
+                  />
+                  <ActivityIndicator size="large" color="#FFFFFF" />
+                </View>
+              )}
+            </View>
+          )}
+
+          <View style={styles.captureCaption}>
+            <Text style={styles.referenceCaption} numberOfLines={2}>
+              {t("resultsReferenceCaption", {
+                label: referenceLabel,
+                diameter: capture.referenceDiameterMM,
+                defaultValue: `Reference: ${capture.referenceObjectLabel} (${capture.referenceDiameterMM} mm)`,
+              })}
+            </Text>
+            <Text style={styles.dimensionCaption}>
+              {t("resultsImageDimensions", {
+                width: capture.originalWidth,
+                height: capture.originalHeight,
+                defaultValue: `${capture.originalWidth} × ${capture.originalHeight} px`,
+              })}
+            </Text>
+          </View>
+
+          {busy && (
+            <View
+              style={styles.progressCard}
+              accessibilityLiveRegion="polite"
+              accessibilityLabel={progressLabel}
+            >
+              <View style={styles.progressHeading}>
+                <View style={styles.progressIcon}>
+                  <ActivityIndicator color="#147D72" />
+                </View>
+                <View style={styles.progressCopy}>
+                  <Text style={styles.progressTitle}>
+                    {t("pipelineRunningTitle", {
+                      defaultValue: "Analyzing on this device",
+                    })}
+                  </Text>
+                  <Text style={styles.progressDescription}>
+                    {progressLabel}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.stageList}>
+                {stageOrder.map((stage, index) => {
+                  const active = status === stage;
+                  const complete = completedStageIndex > index;
+                  return (
+                    <View key={stage} style={styles.stageRow}>
+                      <View
+                        style={[
+                          styles.stageMarker,
+                          complete && styles.stageMarkerComplete,
+                          active && styles.stageMarkerActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.stageMarkerText,
+                            (complete || active) &&
+                              styles.stageMarkerTextActive,
+                          ]}
+                        >
+                          {complete ? "✓" : String(index + 1)}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.stageLabel,
+                          active && styles.stageLabelActive,
+                          complete && styles.stageLabelComplete,
+                        ]}
+                      >
+                        {t(`pipelineStage_${stage}`, {
+                          defaultValue: stageLabelFallback(stage),
+                        })}
+                      </Text>
+                      {active && (
+                        <ActivityIndicator size="small" color="#147D72" />
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          {status === "error" && errorTranslation && (
+            <View style={styles.errorCard}>
+              <View style={styles.errorIcon}>
+                <Text style={styles.errorIconText}>!</Text>
+              </View>
+              <Text style={styles.errorTitle}>
+                {t("resultsErrorTitle", {
+                  defaultValue: "Screening could not be completed",
+                })}
+              </Text>
+              <Text style={styles.errorDescription}>
+                {t(errorTranslation.key, {
+                  defaultValue: errorTranslation.fallback,
+                })}
+              </Text>
+              <ResultButton
+                label={t("resultsRetry", { defaultValue: "Try Again" })}
+                onPress={retryPipeline}
+                disabled={busy}
+              />
+              <ResultButton
+                label={t("captureRetake", { defaultValue: "Retake" })}
+                onPress={goBack}
+                secondary
+              />
+            </View>
+          )}
+
+          {status === "done" && result && (
+            <>
+              <View style={styles.classificationCard}>
+                <View style={styles.cardEyebrowRow}>
+                  <Text style={styles.cardEyebrow}>
+                    {t("resultsScreeningPattern", {
+                      defaultValue: "Screening pattern",
+                    })}
+                  </Text>
+                  {confidence < 0.6 && (
+                    <View style={styles.confidenceWarningBadge}>
+                      <Text style={styles.confidenceWarningText}>
+                        {t("resultsLowConfidence", {
+                          defaultValue: "Low confidence",
+                        })}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.classLabel} maxFontSizeMultiplier={1.3}>
+                  {classLabel}
+                </Text>
+                <View style={styles.confidenceRow}>
+                  <Text
+                    style={[
+                      styles.confidencePercent,
+                      confidenceTextStyles[confidenceTone],
+                    ]}
+                  >
+                    {confidencePercent}%
+                  </Text>
+                  <Text style={styles.confidenceName}>
+                    {t("resultsCalibratedConfidence", {
+                      defaultValue: "calibrated confidence",
+                    })}
+                  </Text>
+                </View>
+                <View
+                  accessibilityRole="progressbar"
+                  accessibilityLabel={t("resultsConfidenceMeter", {
+                    defaultValue: "Calibrated confidence",
+                  })}
+                  accessibilityValue={{
+                    min: 0,
+                    max: 100,
+                    now: confidencePercent,
+                  }}
+                  style={styles.confidenceTrack}
+                >
+                  <View
+                    style={[
+                      styles.confidenceFill,
+                      confidenceFillStyles[confidenceTone],
+                      { width: `${confidencePercent}%` },
+                    ]}
+                  />
+                </View>
+                <Text style={styles.confidenceExplain}>
+                  {t("resultsConfidenceExplanation", {
+                    defaultValue:
+                      "This estimate is adjusted to be more reliable. It is not a guarantee or diagnosis.",
+                  })}
+                </Text>
+                <Text style={styles.rawConfidence}>
+                  {t("resultsRawVsCalibrated", {
+                    raw: Math.round(result.classification.rawConfidence * 100),
+                    calibrated: confidencePercent,
+                    defaultValue: `Raw ${Math.round(result.classification.rawConfidence * 100)}% → Calibrated ${confidencePercent}%`,
+                  })}
+                </Text>
+              </View>
+
+              <View style={styles.measurementCard}>
+                <Text style={styles.sectionTitle}>
+                  {t("resultsMeasurementTitle", {
+                    defaultValue: "Estimated measurement",
+                  })}
+                </Text>
+                {hasMeasuredArea ? (
+                  <>
+                    <View style={styles.measurementTiles}>
+                      <MeasurementTile
+                        label={t("resultsLength", {
+                          defaultValue: "Length",
+                        })}
+                        value={`${result.measurement.lengthMM.toFixed(1)} mm`}
+                      />
+                      <MeasurementTile
+                        label={t("resultsArea", { defaultValue: "Area" })}
+                        value={`${result.measurement.areaMM2.toFixed(1)} mm²`}
+                      />
+                    </View>
+                    <Text style={styles.measurementFootnote}>
+                      {t("resultsMeasurementScale", {
+                        count: result.measurement.lesionPixelCount,
+                        scale: result.measurement.mmPerPixel.toFixed(3),
+                        defaultValue: `${result.measurement.lesionPixelCount} mask pixels · ${result.measurement.mmPerPixel.toFixed(3)} mm per pixel`,
+                      })}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={styles.emptyMeasurement}>
+                    {t("resultsNoDistinctRegion", {
+                      defaultValue:
+                        "No distinct region was detected. Try a clearer photo with the spot centered and in focus.",
+                    })}
+                  </Text>
+                )}
+              </View>
+
+              {result.warnings.length > 0 && (
+                <View style={styles.warningCard}>
+                  <Text style={styles.warningTitle}>
+                    {t("resultsPleaseNote", { defaultValue: "Please note" })}
+                  </Text>
+                  {result.warnings.map((warning) => {
+                    const warningTranslation = warningTranslations[warning];
+                    return warningTranslation ? (
+                      <Text key={warning} style={styles.warningText}>
+                        {t(warningTranslation.key, {
+                          defaultValue: warningTranslation.fallback,
+                        })}
+                      </Text>
+                    ) : null;
+                  })}
+                </View>
+              )}
+
+              <View style={styles.guidanceCard}>
+                <View style={styles.guidanceIcon}>
+                  <Text style={styles.guidanceIconText}>i</Text>
+                </View>
+                <View style={styles.guidanceCopy}>
+                  <Text style={styles.sectionTitle}>
+                    {t("resultsGuidanceTitle", {
+                      defaultValue: "What to do next",
+                    })}
+                  </Text>
+                  <Text style={styles.guidanceText}>
+                    {t(
+                      higherRiskPattern
+                        ? "resultsHigherRiskGuidance"
+                        : "resultsRoutineGuidance",
+                      {
+                        defaultValue: higherRiskPattern
+                          ? "This pattern may benefit from prompt review by a dermatologist. Please arrange professional advice soon."
+                          : "Keep an eye on changes and consider routine professional advice, especially if the area changes, grows, or bothers you.",
+                      },
+                    )}
+                  </Text>
+                  <Text style={styles.professionalReferral}>
+                    {t("resultsProfessionalConfirmation", {
+                      defaultValue:
+                        "A healthcare professional must confirm any concern.",
+                    })}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.disclaimerBanner}>
+                <Text style={styles.disclaimerBannerText}>
+                  {t("screeningDisclaimer", {
+                    defaultValue:
+                      "Research screening support only — not a medical diagnosis",
+                  })}
+                </Text>
+              </View>
+
+              <View style={styles.timingCard}>
+                <Text style={styles.timingTitle}>
+                  {t("resultsTimingTitle", {
+                    defaultValue: "On-device analysis time",
+                  })}
+                </Text>
+                <Text style={styles.timingText}>
+                  {t("resultsTiming", {
+                    ms: Math.round(result.timing.totalMs),
+                    defaultValue: `${Math.round(result.timing.totalMs)} ms`,
+                  })}
+                </Text>
+              </View>
+            </>
+          )}
+        </Animated.View>
       </ScrollView>
+
+      <View
+        style={[
+          styles.actionBar,
+          {
+            paddingBottom: Math.max(insets.bottom, 8),
+          },
+        ]}
+      >
+        <View style={styles.actionButtonsRow}>
+          <View style={styles.actionHalf}>
+            <ResultButton
+              label={t("resultsSaveHistory", {
+                defaultValue: "Save to History",
+              })}
+              onPress={() =>
+                showActionPlaceholder(
+                  t("resultsSavePlaceholderTitle", {
+                    defaultValue: "History storage is coming soon",
+                  }),
+                  t("resultsSavePlaceholderMessage", {
+                    defaultValue:
+                      "This result has not been saved. Local history will be connected in a future update.",
+                  }),
+                )
+              }
+              disabled={status !== "done" || actionsDisabled}
+              small
+            />
+          </View>
+          <View style={styles.actionHalf}>
+            <ResultButton
+              label={t("resultsSetReminder", {
+                defaultValue: "Set Follow-Up",
+              })}
+              onPress={() =>
+                showActionPlaceholder(
+                  t("resultsReminderPlaceholderTitle", {
+                    defaultValue: "Follow-up reminders are coming soon",
+                  }),
+                  t("resultsReminderPlaceholderMessage", {
+                    defaultValue:
+                      "No reminder has been set. Reminder scheduling will be connected in a future update.",
+                  }),
+                )
+              }
+              disabled={status !== "done" || actionsDisabled}
+              secondary
+              small
+            />
+          </View>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          onPress={startNewScreening}
+          style={({ pressed }) => [
+            styles.newScreeningButton,
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={styles.newScreeningText}>
+            {t("resultsNewScreening", {
+              defaultValue: "New Screening",
+            })}
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
 
-function stageLabelFallback(stage: ScreeningPipelineStatus): string {
+function stageLabelFallback(stage: (typeof stageOrder)[number]): string {
   switch (stage) {
     case "loading_models":
-      return "Loading models";
+      return "Load offline models";
     case "preprocess":
-      return "Preparing photo";
+      return "Prepare photo";
     case "classifying":
-      return "Classifying image";
+      return "Review image patterns";
     case "segmenting":
-      return "Locating visible area";
+      return "Outline visible area";
     case "measuring":
-      return "Measuring";
-    default:
-      return "Done";
+      return "Measure with reference";
   }
 }
 
-interface MeasurementValueProps {
+interface MeasurementTileProps {
   label: string;
   value: string;
 }
 
-function MeasurementValue({
+function MeasurementTile({
   label,
   value,
-}: MeasurementValueProps): React.JSX.Element {
+}: MeasurementTileProps): React.JSX.Element {
   return (
-    <View style={styles.measurementValue}>
-      <Text style={styles.measurementValueNumber}>{value}</Text>
-      <Text style={styles.measurementValueLabel}>{label}</Text>
+    <View style={styles.measurementTile}>
+      <Text style={styles.measurementValue} numberOfLines={1}>
+        {value}
+      </Text>
+      <Text style={styles.measurementLabel}>{label}</Text>
     </View>
+  );
+}
+
+interface ResultButtonProps {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  secondary?: boolean;
+  small?: boolean;
+}
+
+function ResultButton({
+  label,
+  onPress,
+  disabled = false,
+  secondary = false,
+  small = false,
+}: ResultButtonProps): React.JSX.Element {
+  const scale = useRef(new Animated.Value(1)).current;
+  const animation = useRef<Animated.CompositeAnimation | null>(null);
+
+  useEffect(
+    () => () => {
+      animation.current?.stop();
+    },
+    [],
+  );
+
+  const animate = (toValue: number): void => {
+    animation.current?.stop();
+    animation.current = Animated.spring(scale, {
+      toValue,
+      damping: 16,
+      stiffness: 220,
+      useNativeDriver: true,
+    });
+    animation.current.start();
+  };
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      onPressIn={() => animate(0.98)}
+      onPressOut={() => animate(1)}
+      style={styles.buttonPressable}
+    >
+      <Animated.View
+        style={[
+          styles.button,
+          secondary && styles.buttonSecondary,
+          disabled && styles.buttonDisabled,
+          small && styles.buttonSmall,
+          { transform: [{ scale }] },
+        ]}
+      >
+        <Text
+          style={[
+            styles.buttonText,
+            secondary && styles.buttonTextSecondary,
+            disabled && styles.buttonTextDisabled,
+          ]}
+          maxFontSizeMultiplier={1.25}
+        >
+          {label}
+        </Text>
+      </Animated.View>
+    </Pressable>
   );
 }
 
@@ -492,16 +874,30 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#F5FAF8",
   },
+  scrollView: {
+    flex: 1,
+  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: 22,
-    paddingBottom: 16,
+    paddingHorizontal: 20,
+    paddingBottom: 22,
+  },
+  content: {
+    width: "100%",
+    maxWidth: 560,
+    alignSelf: "center",
+  },
+  headerTop: {
+    minHeight: 54,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
   },
   backButton: {
     minHeight: 48,
-    alignSelf: "flex-start",
     justifyContent: "center",
-    paddingRight: 14,
+    paddingRight: 10,
   },
   backText: {
     color: "#147D72",
@@ -511,22 +907,83 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.72,
   },
-  eyebrow: {
-    marginTop: 7,
+  headerControls: {
+    alignItems: "flex-end",
+  },
+  languagePill: {
+    minHeight: 54,
+    padding: 3,
+    flexDirection: "row",
+    borderRadius: 22,
+    backgroundColor: "#E7F0ED",
+  },
+  languageOption: {
+    minWidth: 40,
+    minHeight: 48,
+    paddingHorizontal: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 18,
+  },
+  languageOptionActive: {
+    backgroundColor: "#FFFFFF",
+  },
+  languageText: {
+    color: "#607772",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  languageTextActive: {
     color: "#147D72",
-    fontSize: 13,
+  },
+  titleRow: {
+    minHeight: 72,
+    marginTop: 5,
+    marginBottom: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 9,
+  },
+  titleCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  eyebrow: {
+    marginBottom: 3,
+    color: "#147D72",
+    fontSize: 12,
     fontWeight: "700",
   },
   title: {
-    marginTop: 3,
-    marginBottom: 13,
     color: "#173A36",
-    fontSize: 25,
-    lineHeight: 32,
+    fontSize: 24,
+    lineHeight: 31,
+    fontWeight: "700",
+  },
+  offlinePill: {
+    minHeight: 32,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 9,
+    borderRadius: 17,
+    backgroundColor: "#E4F1ED",
+  },
+  offlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: "#147D72",
+  },
+  offlineText: {
+    flexShrink: 1,
+    color: "#147D72",
+    fontSize: 10,
     fontWeight: "700",
   },
   imageCard: {
-    height: 245,
+    height: 270,
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
@@ -551,9 +1008,30 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.65)",
     borderRadius: 45,
   },
+  captureCaption: {
+    minHeight: 42,
+    paddingVertical: 7,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  referenceCaption: {
+    flex: 1,
+    color: "#33544E",
+    fontSize: 11,
+    lineHeight: 16,
+    fontWeight: "700",
+  },
+  dimensionCaption: {
+    color: "#607772",
+    fontSize: 10,
+    lineHeight: 15,
+    textAlign: "right",
+  },
   progressCard: {
-    marginTop: 12,
-    padding: 16,
+    marginTop: 8,
+    padding: 15,
     borderWidth: 1,
     borderColor: "#DFEAE6",
     borderRadius: 18,
@@ -567,7 +1045,7 @@ const styles = StyleSheet.create({
   progressHeading: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
+    gap: 11,
   },
   progressIcon: {
     width: 42,
@@ -583,7 +1061,7 @@ const styles = StyleSheet.create({
   },
   progressTitle: {
     color: "#173A36",
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: "700",
   },
   progressDescription: {
@@ -593,19 +1071,19 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   stageList: {
-    marginTop: 13,
+    marginTop: 11,
   },
   stageRow: {
-    minHeight: 38,
+    minHeight: 36,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 9,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: "#E5EEEA",
   },
   stageMarker: {
-    width: 24,
-    height: 24,
+    width: 23,
+    height: 23,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 12,
@@ -628,7 +1106,7 @@ const styles = StyleSheet.create({
   stageLabel: {
     flex: 1,
     color: "#7A8D88",
-    fontSize: 12,
+    fontSize: 11,
   },
   stageLabelActive: {
     color: "#147D72",
@@ -637,70 +1115,9 @@ const styles = StyleSheet.create({
   stageLabelComplete: {
     color: "#33544E",
   },
-  errorCard: {
-    marginTop: 12,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: "#F0D8D4",
-    borderRadius: 18,
-    backgroundColor: "#FFFFFF",
-  },
-  errorIcon: {
-    width: 36,
-    height: 36,
-    marginBottom: 10,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 18,
-    backgroundColor: "#FCEDEA",
-  },
-  errorIconText: {
-    color: "#9E3D36",
-    fontSize: 19,
-    fontWeight: "700",
-  },
-  errorTitle: {
-    color: "#173A36",
-    fontSize: 17,
-    lineHeight: 23,
-    fontWeight: "700",
-  },
-  errorDescription: {
-    marginTop: 6,
-    marginBottom: 8,
-    color: "#607772",
-    fontSize: 13,
-    lineHeight: 20,
-  },
-  primaryButton: {
-    minHeight: 48,
-    marginTop: 7,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 15,
-    backgroundColor: "#147D72",
-  },
-  primaryButtonText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "700",
-  },
-  secondaryButton: {
-    minHeight: 48,
-    marginTop: 5,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 15,
-    backgroundColor: "#EAF3F0",
-  },
-  secondaryButtonText: {
-    color: "#147D72",
-    fontSize: 14,
-    fontWeight: "700",
-  },
-  successCard: {
-    marginTop: 12,
-    padding: 17,
+  classificationCard: {
+    marginTop: 8,
+    padding: 16,
     borderWidth: 1,
     borderColor: "#DFEAE6",
     borderRadius: 18,
@@ -711,87 +1128,145 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 2,
   },
-  successHeading: {
-    minHeight: 26,
+  cardEyebrowRow: {
+    minHeight: 27,
     flexDirection: "row",
     alignItems: "center",
-    gap: 7,
+    justifyContent: "space-between",
+    gap: 8,
   },
-  successDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: "#147D72",
-  },
-  successLabel: {
-    color: "#147D72",
+  cardEyebrow: {
+    color: "#607772",
     fontSize: 12,
+    fontWeight: "700",
+  },
+  confidenceWarningBadge: {
+    minHeight: 25,
+    paddingHorizontal: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 13,
+    backgroundColor: "#FFF1D8",
+  },
+  confidenceWarningText: {
+    color: "#785521",
+    fontSize: 10,
     fontWeight: "700",
   },
   classLabel: {
-    marginTop: 8,
+    marginTop: 5,
     color: "#173A36",
-    fontSize: 20,
-    lineHeight: 27,
+    fontSize: 19,
+    lineHeight: 26,
     fontWeight: "700",
   },
-  confidenceText: {
-    marginTop: 3,
+  confidenceRow: {
+    marginTop: 8,
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 7,
+  },
+  confidencePercent: {
+    fontSize: 27,
+    lineHeight: 34,
+    fontWeight: "700",
+  },
+  confidenceGood: {
     color: "#147D72",
-    fontSize: 13,
-    fontWeight: "700",
   },
-  medicalDisclaimer: {
-    marginTop: 12,
+  confidenceCaution: {
+    color: "#A36B14",
+  },
+  confidenceLow: {
+    color: "#A33F38",
+  },
+  confidenceName: {
     color: "#607772",
     fontSize: 12,
-    lineHeight: 19,
+  },
+  confidenceTrack: {
+    height: 9,
+    marginTop: 4,
+    overflow: "hidden",
+    borderRadius: 5,
+    backgroundColor: "#E7EFEC",
+  },
+  confidenceFill: {
+    height: "100%",
+    borderRadius: 5,
+  },
+  confidenceFillGood: {
+    backgroundColor: "#258A78",
+  },
+  confidenceFillCaution: {
+    backgroundColor: "#D19A36",
+  },
+  confidenceFillLow: {
+    backgroundColor: "#C65B53",
+  },
+  confidenceExplain: {
+    marginTop: 8,
+    color: "#607772",
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  rawConfidence: {
+    marginTop: 6,
+    color: "#748681",
+    fontSize: 11,
+    lineHeight: 16,
   },
   measurementCard: {
     marginTop: 11,
-    padding: 16,
+    padding: 15,
     borderWidth: 1,
     borderColor: "#DFEAE6",
     borderRadius: 18,
     backgroundColor: "#FFFFFF",
   },
-  measurementTitle: {
+  sectionTitle: {
     color: "#173A36",
     fontSize: 15,
+    lineHeight: 21,
     fontWeight: "700",
   },
-  measurementValues: {
-    minHeight: 76,
+  measurementTiles: {
     marginTop: 10,
     flexDirection: "row",
-    alignItems: "center",
+    gap: 9,
   },
-  measurementValue: {
+  measurementTile: {
     flex: 1,
     minWidth: 0,
+    minHeight: 76,
+    padding: 12,
+    justifyContent: "center",
+    borderRadius: 15,
+    backgroundColor: "#F0F6F4",
   },
-  measurementValueNumber: {
+  measurementValue: {
     color: "#147D72",
-    fontSize: 23,
-    lineHeight: 30,
+    fontSize: 21,
+    lineHeight: 28,
     fontWeight: "700",
   },
-  measurementValueLabel: {
+  measurementLabel: {
     marginTop: 3,
     color: "#607772",
     fontSize: 11,
     lineHeight: 16,
   },
-  valueDivider: {
-    width: 1,
-    height: 42,
-    marginHorizontal: 14,
-    backgroundColor: "#DFEAE6",
-  },
-  pixelCount: {
-    marginTop: 6,
+  measurementFootnote: {
+    marginTop: 9,
     color: "#607772",
     fontSize: 11,
+    lineHeight: 16,
+  },
+  emptyMeasurement: {
+    marginTop: 8,
+    color: "#785521",
+    fontSize: 13,
+    lineHeight: 20,
   },
   warningCard: {
     marginTop: 11,
@@ -800,7 +1275,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFF7E9",
   },
   warningTitle: {
-    marginBottom: 5,
+    marginBottom: 4,
     color: "#785521",
     fontSize: 13,
     fontWeight: "700",
@@ -811,30 +1286,201 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
-  timingCard: {
+  guidanceCard: {
     marginTop: 11,
-    padding: 14,
+    padding: 15,
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 11,
     borderWidth: 1,
     borderColor: "#DFEAE6",
-    borderRadius: 16,
+    borderRadius: 18,
+    backgroundColor: "#FFFFFF",
+  },
+  guidanceIcon: {
+    width: 28,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 14,
+    backgroundColor: "#E4F1ED",
+  },
+  guidanceIconText: {
+    color: "#147D72",
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  guidanceCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  guidanceText: {
+    marginTop: 6,
+    color: "#33544E",
+    fontSize: 12,
+    lineHeight: 19,
+  },
+  professionalReferral: {
+    marginTop: 8,
+    color: "#173A36",
+    fontSize: 12,
+    lineHeight: 18,
+    fontWeight: "700",
+  },
+  disclaimerBanner: {
+    marginTop: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: "#D8E6E1",
+    borderRadius: 15,
+    backgroundColor: "#EAF3F0",
+  },
+  disclaimerBannerText: {
+    color: "#33544E",
+    fontSize: 12,
+    lineHeight: 18,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  timingCard: {
+    marginTop: 10,
+    padding: 13,
+    borderRadius: 15,
     backgroundColor: "#FFFFFF",
   },
   timingTitle: {
-    color: "#33544E",
-    fontSize: 12,
+    color: "#607772",
+    fontSize: 11,
     fontWeight: "700",
   },
   timingText: {
-    marginTop: 5,
-    color: "#607772",
+    marginTop: 3,
+    color: "#748681",
     fontSize: 11,
-    lineHeight: 17,
   },
-  disclaimer: {
-    marginTop: 15,
-    color: "#647A75",
-    fontSize: 11,
+  errorCard: {
+    marginTop: 11,
+    padding: 17,
+    borderWidth: 1,
+    borderColor: "#F0D8D4",
+    borderRadius: 18,
+    backgroundColor: "#FFFFFF",
+  },
+  errorIcon: {
+    width: 35,
+    height: 35,
+    marginBottom: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 18,
+    backgroundColor: "#FCEDEA",
+  },
+  errorIconText: {
+    color: "#9E3D36",
+    fontSize: 18,
+    fontWeight: "700",
+  },
+  errorTitle: {
+    color: "#173A36",
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: "700",
+  },
+  errorDescription: {
+    marginTop: 6,
+    marginBottom: 8,
+    color: "#607772",
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  buttonPressable: {
+    marginTop: 6,
+    borderRadius: 15,
+  },
+  button: {
+    minHeight: 50,
+    paddingHorizontal: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "#147D72",
+    borderRadius: 15,
+    backgroundColor: "#147D72",
+  },
+  buttonSecondary: {
+    borderColor: "#D8E6E1",
+    backgroundColor: "#FFFFFF",
+  },
+  buttonDisabled: {
+    borderColor: "#D8E3DF",
+    backgroundColor: "#D8E3DF",
+  },
+  buttonSmall: {
+    minHeight: 48,
+    paddingHorizontal: 7,
+  },
+  buttonText: {
+    color: "#FFFFFF",
+    fontSize: 12,
     lineHeight: 17,
+    fontWeight: "700",
     textAlign: "center",
   },
+  buttonTextSecondary: {
+    color: "#147D72",
+  },
+  buttonTextDisabled: {
+    color: "#748681",
+  },
+  actionBar: {
+    paddingTop: 9,
+    paddingHorizontal: 16,
+    borderTopWidth: 1,
+    borderTopColor: "#DFEAE6",
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#173A36",
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  actionButtonsRow: {
+    width: "100%",
+    maxWidth: 560,
+    alignSelf: "center",
+    flexDirection: "row",
+    gap: 8,
+  },
+  actionHalf: {
+    flex: 1,
+    minWidth: 0,
+  },
+  newScreeningButton: {
+    width: "100%",
+    maxWidth: 560,
+    minHeight: 48,
+    marginTop: 5,
+    alignSelf: "center",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  newScreeningText: {
+    color: "#607772",
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: "700",
+  },
 });
+
+const confidenceTextStyles = {
+  good: styles.confidenceGood,
+  caution: styles.confidenceCaution,
+  low: styles.confidenceLow,
+};
+
+const confidenceFillStyles = {
+  good: styles.confidenceFillGood,
+  caution: styles.confidenceFillCaution,
+  low: styles.confidenceFillLow,
+};
