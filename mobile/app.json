@@ -22,7 +22,11 @@
     "android": {
       "package": "lk.ac.gwu.skinscan",
       "versionCode": 1,
-      "permissions": ["CAMERA"],
+      "permissions": [
+        "CAMERA",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -46,6 +50,11 @@
           "cameraPermission": "Allow SkinScan LK to access your camera to capture skin lesion images."
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "1f915f68-a0dc-421a-a9ef-3e89c5f161fb"
+      }
+    }
   }
 }
